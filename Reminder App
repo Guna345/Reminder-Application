@@ -1,0 +1,900 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+
+const C = {
+  bg: "#0A0A0A",
+  warmGradStart: "#C4956A",
+  warmGradMid: "#D4854A",
+  warmGradEnd: "#E8622A",
+  warmGlow: "rgba(232,98,42,0.25)",
+  amber: "#F5A623",
+  peach: "#E8835A",
+  scarlet: "#D94F30",
+  skyBlue: "#4A90D9",
+  deepBlue: "#1B3A5C",
+  nightBlue: "#0F1E36",
+  cardSolid: "#1A1714",
+  text: "#FFFFFF",
+  textDim: "rgba(255,255,255,0.45)",
+  textSoft: "rgba(255,255,255,0.70)",
+};
+
+const uid = () => Math.random().toString(36).slice(2, 11);
+const fmtTime = (h, m) => ({ h12: (h % 12 || 12).toString(), min: m.toString().padStart(2, "0"), ampm: h >= 12 ? "PM" : "AM" });
+const greet = () => { const h = new Date().getHours(); return h < 12 ? "Good Morning" : h < 17 ? "Good Afternoon" : "Good Evening"; };
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_S = ["S", "M", "T", "W", "T", "F", "S"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+
+/* ============================================================
+   SUN ARC SVG — the hero visual
+   Exactly like the reference: wide dashed parabolic arc with
+   a glowing sun orb traveling along it, warm glow at horizon
+   ============================================================ */
+function SunArc({ currentHour, currentMin, alarms }) {
+  const W = 390;
+  const H = 200;
+  const nowDecimal = currentHour + currentMin / 60;
+  const nowFrac = nowDecimal / 24;
+
+  /* arc geometry: full width, left=0h, right=24h */
+  const arcL = 20;
+  const arcR = W - 20;
+  const arcW = arcR - arcL;
+  const arcBottom = H - 16;
+  const arcPeakY = 12;
+  const cx = arcL + arcW / 2;
+  const cpY = arcPeakY - 40; /* control point Y for a nice arc */
+
+  /* full arc path */
+  const arcPath = `M ${arcL} ${arcBottom} Q ${cx} ${cpY}, ${arcR} ${arcBottom}`;
+
+  /* parametric position on quadratic bezier */
+  const bezierPos = (frac) => {
+    const t = frac;
+    const x = (1 - t) * (1 - t) * arcL + 2 * (1 - t) * t * cx + t * t * arcR;
+    const y = (1 - t) * (1 - t) * arcBottom + 2 * (1 - t) * t * cpY + t * t * arcBottom;
+    return { x, y };
+  };
+
+  /* current position on arc */
+  const nowPos = bezierPos(nowFrac);
+
+  /* build the "progress" portion of the arc (0h to now) using many small segments */
+  const progressPoints = [];
+  const steps = 60;
+  const nowSteps = Math.round(nowFrac * steps);
+  for (let i = 0; i <= nowSteps; i++) {
+    const f = i / steps;
+    const p = bezierPos(f);
+    progressPoints.push(`${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`);
+  }
+  const progressPath = progressPoints.join(" ");
+
+  /* hour labels along the arc */
+  const hourMarks = [0, 3, 6, 9, 12, 15, 18, 21].map((h) => {
+    const frac = h / 24;
+    const p = bezierPos(frac);
+    const label = h === 0 ? "12a" : h === 12 ? "12p" : h < 12 ? `${h}a` : `${h - 12}p`;
+    return { ...p, label, h };
+  });
+
+  /* alarm markers on the arc */
+  const markers = alarms.filter((a) => a.is_active).map((a) => {
+    const aFrac = (a.hour + a.minute / 60) / 24;
+    const p = bezierPos(aFrac);
+    const fmt = fmtTime(a.hour, a.minute);
+    return { ...p, label: `${fmt.h12}:${fmt.min}`, isPast: aFrac < nowFrac };
+  });
+
+  /* is it daytime? for glow color */
+  const isDaytime = nowDecimal >= 6 && nowDecimal <= 19;
+
+  return (
+    <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: "block" }} preserveAspectRatio="xMidYMid meet">
+      <defs>
+        <linearGradient id="arcProgressGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor={C.deepBlue} />
+          <stop offset="20%" stopColor={C.peach} />
+          <stop offset="40%" stopColor={C.amber} />
+          <stop offset="55%" stopColor="#F5C542" />
+          <stop offset="70%" stopColor={C.amber} />
+          <stop offset="85%" stopColor={C.scarlet} />
+          <stop offset="100%" stopColor={C.deepBlue} />
+        </linearGradient>
+        <radialGradient id="dotGlow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={isDaytime ? "#FFF5E0" : "#C8D6E6"} stopOpacity="1" />
+          <stop offset="40%" stopColor={isDaytime ? C.amber : "#8AACC8"} stopOpacity="0.6" />
+          <stop offset="100%" stopColor={isDaytime ? C.warmGradEnd : C.deepBlue} stopOpacity="0" />
+        </radialGradient>
+        <filter id="glowF">
+          <feGaussianBlur stdDeviation="8" result="b" />
+          <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+        </filter>
+        <filter id="glowS">
+          <feGaussianBlur stdDeviation="4" result="b" />
+          <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+        </filter>
+        {/* horizon glow at noon area */}
+        <radialGradient id="hGlow" cx="50%" cy="100%" r="50%">
+          <stop offset="0%" stopColor={C.warmGradEnd} stopOpacity="0.4" />
+          <stop offset="50%" stopColor={C.scarlet} stopOpacity="0.15" />
+          <stop offset="100%" stopColor="transparent" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+
+      {/* subtle horizon glow */}
+      <ellipse cx={cx} cy={arcBottom + 8} rx="140" ry="40" fill="url(#hGlow)" />
+
+      {/* full arc — dim background */}
+      <path d={arcPath} fill="none" stroke="rgba(255,255,255,0.10)" strokeWidth="2"
+        strokeDasharray="6 5" strokeLinecap="round"
+      />
+
+      {/* highlighted progress arc — bright gradient */}
+      {nowSteps > 0 && (
+        <path d={progressPath} fill="none" stroke="url(#arcProgressGrad)" strokeWidth="3"
+          strokeLinecap="round" opacity="0.9"
+        />
+      )}
+
+      {/* hour tick marks */}
+      {hourMarks.map((h) => {
+        const isPast = h.h / 24 < nowFrac;
+        return (
+          <g key={h.h}>
+            <circle cx={h.x} cy={h.y} r="2"
+              fill={isPast ? "rgba(255,255,255,0.25)" : "rgba(255,255,255,0.10)"}
+            />
+            <text x={h.x} y={h.y + 14} textAnchor="middle"
+              fill={isPast ? "rgba(255,255,255,0.3)" : "rgba(255,255,255,0.15)"}
+              fontSize="7" fontWeight="500" fontFamily="'Outfit', sans-serif"
+            >{h.label}</text>
+          </g>
+        );
+      })}
+
+      {/* alarm markers on the arc */}
+      {markers.map((m, i) => (
+        <g key={i}>
+          <circle cx={m.x} cy={m.y} r="5"
+            fill={m.isPast ? "rgba(255,255,255,0.12)" : C.amber}
+            opacity={m.isPast ? 0.5 : 0.85}
+          />
+          <circle cx={m.x} cy={m.y} r="8" fill="none"
+            stroke={m.isPast ? "rgba(255,255,255,0.06)" : "rgba(245,166,35,0.3)"}
+            strokeWidth="1"
+          />
+          <text x={m.x} y={m.y - 12} textAnchor="middle"
+            fill={m.isPast ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.6)"}
+            fontSize="7" fontWeight="600" fontFamily="'Outfit', sans-serif"
+          >{m.label}</text>
+        </g>
+      ))}
+
+      {/* ── CURRENT TIME INDICATOR on the arc ── */}
+      {/* outer glow */}
+      <circle cx={nowPos.x} cy={nowPos.y} r="22"
+        fill={isDaytime ? C.amber : "rgba(180,200,220,0.3)"}
+        opacity="0.08" filter="url(#glowF)"
+      />
+      {/* medium glow */}
+      <circle cx={nowPos.x} cy={nowPos.y} r="14"
+        fill="url(#dotGlow)" opacity="0.5" filter="url(#glowS)"
+      />
+      {/* orb body */}
+      <circle cx={nowPos.x} cy={nowPos.y} r="7"
+        fill={isDaytime ? C.amber : "rgba(180,200,220,0.7)"}
+        opacity="0.9"
+      />
+      {/* bright core */}
+      <circle cx={nowPos.x} cy={nowPos.y} r="3"
+        fill={isDaytime ? "#FFF5E0" : "rgba(220,230,245,0.95)"}
+      />
+      {/* outer ring */}
+      <circle cx={nowPos.x} cy={nowPos.y} r="10" fill="none"
+        stroke={isDaytime ? "rgba(255,245,224,0.25)" : "rgba(200,210,230,0.2)"}
+        strokeWidth="0.8"
+      />
+
+      {/* baseline */}
+      <line x1={arcL - 5} y1={arcBottom} x2={arcR + 5} y2={arcBottom}
+        stroke="rgba(255,255,255,0.04)" strokeWidth="1"
+      />
+    </svg>
+  );
+}
+
+/* ============================================================
+   MONTH DAY STRIP — horizontally scrollable full month
+   ============================================================ */
+function MonthDayStrip({ alarms, selectedDay, onSelectDay }) {
+  const today = new Date();
+  const scrollRef = useRef(null);
+
+  /* generate all days of the selected month */
+  const year = selectedDay.getFullYear();
+  const month = selectedDay.getMonth();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const days = Array.from({ length: daysInMonth }, (_, i) => {
+    const d = new Date(year, month, i + 1);
+    const isToday = d.toDateString() === today.toDateString();
+    const isSelected = d.toDateString() === selectedDay.toDateString();
+    const count = alarms.filter((a) => {
+      if (!a.is_active) return false;
+      if (a.excluded_dates && a.excluded_dates.includes(d.toDateString())) return false;
+      if (a.repeat_type === "daily") return true;
+      if (a.repeat_type === "weekly") return d.getDay() === today.getDay();
+      return isToday;
+    }).length;
+    return { dayNum: d.getDate(), dayLabel: DAYS[d.getDay()].charAt(0), isToday, isSelected, count, date: d };
+  });
+
+  /* scroll to selected day on mount */
+  useEffect(() => {
+    if (scrollRef.current) {
+      const idx = selectedDay.getDate() - 1;
+      scrollRef.current.scrollLeft = Math.max(0, idx * 56 - 140);
+    }
+  }, [month]);
+
+  return (
+    <div
+      ref={scrollRef}
+      style={{
+        display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4,
+        WebkitOverflowScrolling: "touch", scrollbarWidth: "none", msOverflowStyle: "none",
+        scrollBehavior: "smooth",
+      }}
+    >
+      {days.map((d, i) => {
+        const hl = d.isSelected;
+        return (
+          <div key={i}
+            onClick={() => onSelectDay(d.date)}
+            style={{
+              minWidth: 50, display: "flex", flexDirection: "column", alignItems: "center", gap: 4,
+              padding: "10px 0 8px", borderRadius: 14, cursor: "pointer", flexShrink: 0,
+              background: hl
+                ? "linear-gradient(135deg, rgba(196,149,106,0.25), rgba(232,98,42,0.18))"
+                : d.isToday
+                ? "rgba(255,255,255,0.06)"
+                : "rgba(255,255,255,0.03)",
+              border: hl ? "1px solid rgba(245,166,35,0.3)" : d.isToday ? "1px solid rgba(255,255,255,0.08)" : "1px solid transparent",
+              transition: "all 0.25s ease",
+            }}
+          >
+            <span style={{ fontSize: 10, fontWeight: 600, color: hl ? C.amber : C.textDim, fontFamily: "'Outfit', sans-serif" }}>{d.dayLabel}</span>
+            <span style={{ fontSize: 16, fontWeight: hl ? 800 : d.isToday ? 700 : 500, color: hl ? "#fff" : d.isToday ? C.textSoft : C.textSoft, fontFamily: "'Outfit', sans-serif" }}>{d.dayNum}</span>
+            <div style={{ display: "flex", gap: 3, minHeight: 6 }}>
+              {Array.from({ length: Math.min(d.count, 3) }, (_, j) => <div key={j} style={{ width: 5, height: 5, borderRadius: "50%", background: hl ? C.amber : C.peach, opacity: hl ? 1 : 0.5 }} />)}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ============================================================
+   MONTH CALENDAR BOTTOM SHEET
+   ============================================================ */
+function MonthCalendarSheet({ alarms, selectedDay, onSelectDay, onClose }) {
+  const today = new Date();
+  const [viewMonth, setViewMonth] = useState(selectedDay.getMonth());
+  const [viewYear, setViewYear] = useState(selectedDay.getFullYear());
+
+  const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+  const firstDayOfWeek = new Date(viewYear, viewMonth, 1).getDay();
+  const monthName = MONTHS[viewMonth];
+
+  const prevMonth = () => {
+    if (viewMonth === 0) { setViewMonth(11); setViewYear(viewYear - 1); }
+    else setViewMonth(viewMonth - 1);
+  };
+  const nextMonth = () => {
+    if (viewMonth === 11) { setViewMonth(0); setViewYear(viewYear + 1); }
+    else setViewMonth(viewMonth + 1);
+  };
+
+  const cells = [];
+  /* empty cells for days before the 1st */
+  for (let i = 0; i < firstDayOfWeek; i++) cells.push(null);
+  for (let i = 1; i <= daysInMonth; i++) cells.push(new Date(viewYear, viewMonth, i));
+
+  return (
+    <div style={{ position: "absolute", inset: 0, zIndex: 200, display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
+      {/* backdrop */}
+      <div onClick={onClose} style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.6)", backdropFilter: "blur(8px)", WebkitBackdropFilter: "blur(8px)" }} />
+
+      {/* sheet */}
+      <div style={{
+        position: "relative", zIndex: 201,
+        background: "rgba(18,16,14,0.97)", backdropFilter: "blur(30px)", WebkitBackdropFilter: "blur(30px)",
+        borderRadius: "24px 24px 0 0", padding: "16px 20px 32px",
+        border: "1px solid rgba(255,255,255,0.08)", borderBottom: "none",
+        maxHeight: "70%", overflowY: "auto",
+      }}>
+        {/* handle */}
+        <div style={{ width: 36, height: 4, borderRadius: 2, background: "rgba(255,255,255,0.15)", margin: "0 auto 16px" }} />
+
+        {/* month nav */}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+          <button onClick={prevMonth} style={{ background: "rgba(255,255,255,0.06)", border: "none", borderRadius: 10, width: 36, height: 36, color: C.textSoft, fontSize: 18, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>‹</button>
+          <span style={{ fontSize: 18, fontWeight: 700, color: "#fff", fontFamily: "'Outfit', sans-serif" }}>{monthName} {viewYear}</span>
+          <button onClick={nextMonth} style={{ background: "rgba(255,255,255,0.06)", border: "none", borderRadius: 10, width: 36, height: 36, color: C.textSoft, fontSize: 18, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>›</button>
+        </div>
+
+        {/* day headers */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2, marginBottom: 8 }}>
+          {DAY_S.map((d, i) => (
+            <div key={i} style={{ textAlign: "center", fontSize: 10, fontWeight: 600, color: C.textDim, fontFamily: "'Outfit', sans-serif", padding: "4px 0" }}>{d}</div>
+          ))}
+        </div>
+
+        {/* calendar grid */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2 }}>
+          {cells.map((d, i) => {
+            if (!d) return <div key={i} />;
+            const isToday = d.toDateString() === today.toDateString();
+            const isSel = d.toDateString() === selectedDay.toDateString();
+            const count = alarms.filter((a) => {
+              if (!a.is_active) return false;
+              if (a.excluded_dates && a.excluded_dates.includes(d.toDateString())) return false;
+              if (a.repeat_type === "daily") return true;
+              if (a.repeat_type === "weekly") return d.getDay() === today.getDay();
+              return isToday;
+            }).length;
+
+            return (
+              <div key={i}
+                onClick={() => { onSelectDay(d); onClose(); }}
+                style={{
+                  display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+                  padding: "8px 0 6px", borderRadius: 12, cursor: "pointer",
+                  background: isSel
+                    ? "linear-gradient(135deg, rgba(196,149,106,0.3), rgba(232,98,42,0.2))"
+                    : isToday
+                    ? "rgba(255,255,255,0.06)"
+                    : "transparent",
+                  border: isSel ? "1px solid rgba(245,166,35,0.4)" : "1px solid transparent",
+                  transition: "all 0.2s ease",
+                }}
+              >
+                <span style={{
+                  fontSize: 14, fontWeight: isSel ? 800 : isToday ? 700 : 400,
+                  color: isSel ? "#fff" : isToday ? C.amber : C.textSoft,
+                  fontFamily: "'Outfit', sans-serif",
+                }}>{d.getDate()}</span>
+                {count > 0 && (
+                  <div style={{ width: 4, height: 4, borderRadius: 2, background: isSel ? C.amber : C.peach, marginTop: 2, opacity: isSel ? 1 : 0.5 }} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── Toggle ─── */
+function Toggle({ active, onToggle }) {
+  return (
+    <button onClick={(e) => { e.stopPropagation(); onToggle(); }} style={{ width: 48, height: 28, borderRadius: 14, border: "none", background: active ? `linear-gradient(135deg, ${C.warmGradStart}, ${C.warmGradEnd})` : "rgba(255,255,255,0.1)", position: "relative", cursor: "pointer", transition: "background 0.3s ease", flexShrink: 0 }}>
+      <div style={{ width: 22, height: 22, borderRadius: 11, background: active ? "#fff" : "rgba(255,255,255,0.8)", position: "absolute", top: 3, left: active ? 23 : 3, transition: "all 0.3s cubic-bezier(0.4,0,0.2,1)", boxShadow: "0 2px 6px rgba(0,0,0,0.3)" }} />
+    </button>
+  );
+}
+
+/* ============================================================
+   HOME SCREEN
+   ============================================================ */
+function HomeScreen({ alarms, onToggle, onAdd, onTrigger, onDelete }) {
+  const [fadeIn, setFadeIn] = useState(false);
+  const [now, setNow] = useState(new Date());
+  const [selectedDay, setSelectedDay] = useState(new Date());
+  const [showCalSheet, setShowCalSheet] = useState(false);
+  useEffect(() => { setTimeout(() => setFadeIn(true), 50); }, []);
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 10000); return () => clearInterval(t); }, []);
+
+  const curH = now.getHours();
+  const curM = now.getMinutes();
+  const activeCount = alarms.filter((a) => a.is_active).length;
+  const dateStr = `${MONTHS[now.getMonth()]} ${now.getDate()}, ${now.getFullYear()}`;
+  const nowFmt = fmtTime(curH, curM);
+
+  const nextAlarm = alarms.filter((a) => a.is_active).sort((a, b) => {
+    const nm = curH * 60 + curM;
+    const aD = (a.hour * 60 + a.minute > nm) ? a.hour * 60 + a.minute - nm : a.hour * 60 + a.minute + 1440 - nm;
+    const bD = (b.hour * 60 + b.minute > nm) ? b.hour * 60 + b.minute - nm : b.hour * 60 + b.minute + 1440 - nm;
+    return aD - bD;
+  })[0];
+  const nf = nextAlarm ? fmtTime(nextAlarm.hour, nextAlarm.minute) : null;
+
+  /* filter alarms for the selected day, respecting excluded_dates */
+  const isSelectedToday = selectedDay.toDateString() === now.toDateString();
+  const selectedDayOfWeek = selectedDay.getDay();
+  const selectedDateStr = selectedDay.toDateString();
+  const filteredAlarms = alarms.filter((a) => {
+    /* check if this date is excluded for this alarm */
+    if (a.excluded_dates && a.excluded_dates.includes(selectedDateStr)) return false;
+    if (!a.is_active) return true; /* show inactive ones dimmed */
+    if (a.repeat_type === "daily") return true;
+    if (a.repeat_type === "weekly") return selectedDayOfWeek === now.getDay();
+    /* one-time: only show on today */
+    return isSelectedToday;
+  });
+  const selectedDateLabel = isSelectedToday
+    ? "Today"
+    : `${DAYS[selectedDayOfWeek]}, ${MONTHS[selectedDay.getMonth()]} ${selectedDay.getDate()}`;
+
+  /* dynamic sky gradient */
+  let skyGrad;
+  if (curH >= 6 && curH < 8) skyGrad = "linear-gradient(180deg, #3B7DD8 0%, #6BA3D0 25%, #D4956A 55%, #E8622A 80%, #C04020 100%)";
+  else if (curH >= 8 && curH < 16) skyGrad = "linear-gradient(180deg, #2563EB 0%, #4A90D9 30%, #7AB8E8 60%, #B8D4E8 100%)";
+  else if (curH >= 16 && curH < 18) skyGrad = "linear-gradient(180deg, #4A8FD9 0%, #C4956A 35%, #E8835A 60%, #D94F30 85%, #A03015 100%)";
+  else if (curH >= 18 && curH < 20) skyGrad = "linear-gradient(180deg, #2A5A8F 0%, #8B6A50 20%, #D4854A 40%, #E8622A 60%, #C04020 80%, #6B2010 100%)";
+  else if (curH >= 20 && curH < 22) skyGrad = "linear-gradient(180deg, #0F1E36 0%, #1B3A5C 40%, #5A3A2A 70%, #8B5030 100%)";
+  else skyGrad = "linear-gradient(180deg, #060D18 0%, #0F1E36 50%, #1B3050 100%)";
+
+  return (
+    <div style={{ height: 812, position: "relative", opacity: fadeIn ? 1 : 0, transform: fadeIn ? "translateY(0)" : "translateY(12px)", transition: "all 0.6s cubic-bezier(0.16,1,0.3,1)" }}>
+      {/* Scrollable content */}
+      <div style={{ height: "100%", overflowY: "auto", paddingBottom: 120, WebkitOverflowScrolling: "touch", msOverflowStyle: "none", scrollbarWidth: "none" }}>
+
+      {/* ─── FULL SKY GRADIENT HERO ─── */}
+      <div style={{ background: skyGrad, position: "relative", overflow: "hidden", paddingBottom: 0 }}>
+        {/* atmospheric haze */}
+        <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 120, background: "linear-gradient(180deg, transparent, rgba(10,10,10,0.8))", pointerEvents: "none", zIndex: 3 }} />
+
+        {/* big time display (on the gradient) */}
+        <div style={{ padding: "52px 24px 0", position: "relative", zIndex: 5 }}>
+          <p style={{ fontSize: 15, fontWeight: 500, color: "rgba(255,255,255,0.5)", fontFamily: "'Outfit', sans-serif", margin: "0 0 6px", letterSpacing: 0.5 }}>{greet()}</p>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+            <span style={{ fontSize: 72, fontWeight: 900, color: "#fff", fontFamily: "'Outfit', sans-serif", letterSpacing: "-4px", lineHeight: 1, textShadow: "0 2px 20px rgba(0,0,0,0.3)" }}>
+              {nowFmt.h12}:{nowFmt.min}
+            </span>
+            <span style={{ fontSize: 24, fontWeight: 600, color: "rgba(255,255,255,0.6)", fontFamily: "'Outfit', sans-serif" }}>{nowFmt.ampm}</span>
+          </div>
+        </div>
+
+        {/* SUN ARC (the hero visual) */}
+        <div style={{ position: "relative", zIndex: 4, marginTop: -10 }}>
+          <SunArc currentHour={curH} currentMin={curM} alarms={alarms} />
+        </div>
+      </div>
+
+      {/* ─── DARK GLASS CARD (overlapping the gradient) ─── */}
+      <div style={{ margin: "-44px 16px 0", position: "relative", zIndex: 10 }}>
+        <div style={{
+          background: "rgba(18,16,14,0.92)", backdropFilter: "blur(30px)", WebkitBackdropFilter: "blur(30px)",
+          borderRadius: 24, padding: "22px 22px 20px",
+          border: "1px solid rgba(255,255,255,0.08)",
+          boxShadow: "0 8px 40px rgba(0,0,0,0.5)",
+        }}>
+          {/* header row */}
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 14 }}>
+            <div>
+              <p style={{ fontSize: 16, fontWeight: 700, color: "#fff", fontFamily: "'Outfit', sans-serif", margin: "0 0 2px" }}>
+                {isSelectedToday ? "Today's Schedule" : selectedDateLabel}
+              </p>
+            </div>
+            <p style={{ fontSize: 12, color: "rgba(255,255,255,0.4)", fontFamily: "'Outfit', sans-serif", margin: 0, fontWeight: 500 }}>{dateStr}</p>
+          </div>
+
+          {/* stats row — uses filteredAlarms */}
+          {(() => {
+            const activeFiltered = filteredAlarms.filter((a) => a.is_active);
+            const filteredCount = activeFiltered.length;
+            const nextFiltered = activeFiltered.sort((a, b) => {
+              const nm = curH * 60 + curM;
+              const aD = (a.hour * 60 + a.minute > nm) ? a.hour * 60 + a.minute - nm : a.hour * 60 + a.minute + 1440 - nm;
+              const bD = (b.hour * 60 + b.minute > nm) ? b.hour * 60 + b.minute - nm : b.hour * 60 + b.minute + 1440 - nm;
+              return aD - bD;
+            })[0];
+            const nff = nextFiltered ? fmtTime(nextFiltered.hour, nextFiltered.minute) : null;
+            return (
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <p style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", fontFamily: "'Outfit', sans-serif", margin: 0 }}>Active · {filteredCount} Alarms</p>
+                  {nff && (
+                    <p style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", fontFamily: "'Outfit', sans-serif", margin: 0 }}>
+                      Next: <span style={{ color: C.amber, fontWeight: 700 }}>{nff.h12}:{nff.min} {nff.ampm}</span>
+                    </p>
+                  )}
+                </div>
+                {/* scrollable alarm time pills — from filteredAlarms */}
+                {filteredCount > 0 ? (
+                  <div style={{
+                    display: "flex", gap: 6, overflowX: "auto",
+                    WebkitOverflowScrolling: "touch", scrollbarWidth: "none", msOverflowStyle: "none",
+                    paddingBottom: 2,
+                  }}>
+                    {activeFiltered.sort((a, b) => (a.hour * 60 + a.minute) - (b.hour * 60 + b.minute)).map((a) => {
+                      const at = fmtTime(a.hour, a.minute);
+                      return (
+                        <div key={a.id} style={{
+                          flexShrink: 0, display: "flex", alignItems: "center", gap: 5,
+                          background: "rgba(255,255,255,0.05)", borderRadius: 10, padding: "6px 12px",
+                          border: "1px solid rgba(255,255,255,0.06)",
+                        }}>
+                          <span style={{ fontSize: 13, fontWeight: 700, color: "#fff", fontFamily: "'Outfit', sans-serif", whiteSpace: "nowrap" }}>
+                            {at.h12}:{at.min}
+                          </span>
+                          <span style={{ fontSize: 10, color: C.textDim, fontFamily: "'Outfit', sans-serif" }}>{at.ampm}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p style={{ fontSize: 12, color: C.textDim, fontFamily: "'Outfit', sans-serif", margin: 0, fontStyle: "italic" }}>No alarms scheduled</p>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+      </div>
+
+
+      {/* ─── Calendar ─── */}
+      <div style={{ padding: "18px 16px 0" }}>
+        {/* Month header with calendar icon */}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+          <p style={{ fontSize: 11, color: C.textDim, fontFamily: "'Outfit', sans-serif", letterSpacing: 2, textTransform: "uppercase", margin: 0, fontWeight: 600 }}>
+            {MONTHS[selectedDay.getMonth()]} {selectedDay.getFullYear()}
+          </p>
+          <button
+            onClick={() => setShowCalSheet(true)}
+            style={{
+              background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.08)",
+              borderRadius: 10, padding: "6px 12px", cursor: "pointer",
+              display: "flex", alignItems: "center", gap: 5,
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={C.amber} strokeWidth="2" strokeLinecap="round">
+              <rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" />
+            </svg>
+            <span style={{ fontSize: 11, color: C.amber, fontFamily: "'Outfit', sans-serif", fontWeight: 600 }}>Month</span>
+          </button>
+        </div>
+        {/* Horizontally scrollable day strip */}
+        <MonthDayStrip alarms={alarms} selectedDay={selectedDay} onSelectDay={setSelectedDay} />
+      </div>
+
+      {/* ─── Alarm list ─── */}
+      <div style={{ padding: "20px 16px 0" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+          <p style={{ fontSize: 11, color: C.textDim, fontFamily: "'Outfit', sans-serif", letterSpacing: 2, textTransform: "uppercase", margin: 0, fontWeight: 600 }}>
+            {isSelectedToday ? "Today's Alarms" : selectedDateLabel}
+          </p>
+          <span style={{ fontSize: 12, color: C.amber, fontFamily: "'Outfit', sans-serif", fontWeight: 700 }}>
+            {filteredAlarms.filter((a) => a.is_active).length}
+          </span>
+        </div>
+        {filteredAlarms.length === 0 && (
+          <div style={{ textAlign: "center", padding: "40px 20px", color: C.textDim, fontFamily: "'Outfit', sans-serif" }}>
+            <div style={{ fontSize: 36, marginBottom: 8, opacity: 0.2 }}>⏰</div>
+            <p style={{ fontSize: 14, fontWeight: 600, color: C.textSoft, margin: "0 0 4px" }}>No alarms for this day</p>
+            <p style={{ fontSize: 12, margin: 0, color: C.textDim }}>Tap + to create one</p>
+          </div>
+        )}
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {filteredAlarms.map((alarm) => {
+            const t = fmtTime(alarm.hour, alarm.minute);
+            return (
+              <div key={alarm.id} style={{ background: C.cardSolid, borderRadius: 18, padding: "16px 18px", border: `1px solid ${alarm.is_active ? "rgba(245,166,35,0.12)" : "rgba(255,255,255,0.04)"}`, opacity: alarm.is_active ? 1 : 0.4, transition: "all 0.4s ease", position: "relative", overflow: "hidden" }}>
+                {alarm.is_active && <div style={{ position: "absolute", top: -20, right: -20, width: 80, height: 80, borderRadius: "50%", background: `radial-gradient(circle, ${C.warmGlow}, transparent)`, pointerEvents: "none" }} />}
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ display: "flex", alignItems: "baseline", gap: 4, marginBottom: 2 }}>
+                      <span style={{ fontSize: 32, fontWeight: 800, color: C.text, fontFamily: "'Outfit', sans-serif", letterSpacing: "-1px", lineHeight: 1 }}>{t.h12}:{t.min}</span>
+                      <span style={{ fontSize: 14, fontWeight: 600, color: C.textDim, fontFamily: "'Outfit', sans-serif", marginLeft: 3 }}>{t.ampm}</span>
+                    </div>
+                    <p style={{ fontSize: 12, color: C.textDim, margin: "4px 0 0", fontFamily: "'Outfit', sans-serif", lineHeight: 1.3, display: "-webkit-box", WebkitLineClamp: 1, WebkitBoxOrient: "vertical", overflow: "hidden", maxWidth: "90%" }}>{alarm.text_content}</p>
+                    <div style={{ display: "flex", gap: 5, marginTop: 8 }}>
+                      <span style={{ fontSize: 10, color: C.amber, fontFamily: "'Outfit', sans-serif", fontWeight: 600, background: "rgba(245,166,35,0.12)", padding: "3px 9px", borderRadius: 20 }}>{alarm.repeat_type === "one-time" ? "Once" : alarm.repeat_type === "daily" ? "Daily" : "Weekly"}</span>
+                      <button onClick={(e) => { e.stopPropagation(); onTrigger(alarm); }} style={{ fontSize: 10, color: C.peach, fontFamily: "'Outfit', sans-serif", fontWeight: 600, background: "rgba(232,131,90,0.12)", padding: "3px 9px", borderRadius: 20, border: "none", cursor: "pointer" }}>▶ Test</button>
+                      <button onClick={(e) => { e.stopPropagation(); onDelete(alarm.id, selectedDay.toDateString()); }} style={{ fontSize: 10, color: "#ef4444", fontFamily: "'Outfit', sans-serif", fontWeight: 600, background: "rgba(239,68,68,0.08)", padding: "3px 9px", borderRadius: 20, border: "none", cursor: "pointer" }}>✕</button>
+                    </div>
+                  </div>
+                  <Toggle active={alarm.is_active} onToggle={() => onToggle(alarm.id)} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      </div>
+
+      {/* Month calendar bottom sheet */}
+      {showCalSheet && (
+        <MonthCalendarSheet
+          alarms={alarms}
+          selectedDay={selectedDay}
+          onSelectDay={setSelectedDay}
+          onClose={() => setShowCalSheet(false)}
+        />
+      )}
+
+      {/* FAB — absolute within 812px frame, 60px from bottom */}
+      <div style={{ position: "absolute", bottom: 60, left: "50%", transform: "translateX(-50%)", zIndex: 100 }}>
+        <button onClick={onAdd} style={{ background: `linear-gradient(135deg, ${C.warmGradStart}, ${C.warmGradEnd})`, color: "#fff", border: "none", borderRadius: 60, padding: "15px 34px", fontSize: 15, fontWeight: 800, fontFamily: "'Outfit', sans-serif", cursor: "pointer", boxShadow: `0 8px 32px ${C.warmGlow}` }}
+          onMouseDown={(e) => (e.currentTarget.style.transform = "scale(0.95)")}
+          onMouseUp={(e) => (e.currentTarget.style.transform = "scale(1)")}
+          onMouseLeave={(e) => (e.currentTarget.style.transform = "scale(1)")}
+        >+ &nbsp;New Alarm</button>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   CIRCULAR DIAL PICKER (Create Screen)
+   ============================================================ */
+function CircularDialPicker({ hour, minute, onHourChange, onMinuteChange }) {
+  const [mode, setMode] = useState("hour");
+  const ref = useRef(null);
+  const drag = useRef(false);
+  const S = 280; const CX = S / 2; const NR = 100; const TO = 130;
+  const ga = (x, y) => { const r = ref.current.getBoundingClientRect(); let a = Math.atan2(x - r.left - r.width / 2, -(y - r.top - r.height / 2)) * 180 / Math.PI; if (a < 0) a += 360; return a; };
+  const ia = (x, y) => { const a = ga(x, y); if (mode === "hour") { let h = Math.round(a / 30) % 12; if (!h) h = 12; onHourChange(h); } else onMinuteChange(Math.round(a / 6) % 60); };
+  useEffect(() => { const u = () => { drag.current = false; }; window.addEventListener("mouseup", u); return () => window.removeEventListener("mouseup", u); }, []);
+  const h12 = hour % 12 || 12;
+  const sa = mode === "hour" ? ((h12 % 12) / 12) * 360 : (minute / 60) * 360;
+  const sr = ((sa - 90) * Math.PI) / 180;
+  const dx = CX + Math.cos(sr) * NR; const dy = CX + Math.sin(sr) * NR;
+  const hx = CX + Math.cos(sr) * (NR - 24); const hy = CX + Math.sin(sr) * (NR - 24);
+  const nums = mode === "hour"
+    ? Array.from({ length: 12 }, (_, i) => { const n = i + 1; const a = ((n * 30) - 90) * Math.PI / 180; return { n: n.toString(), x: CX + Math.cos(a) * NR, y: CX + Math.sin(a) * NR, sel: h12 === n }; })
+    : Array.from({ length: 12 }, (_, i) => { const n = i * 5; const a = ((n * 6) - 90) * Math.PI / 180; return { n: n.toString().padStart(2, "0"), x: CX + Math.cos(a) * NR, y: CX + Math.sin(a) * NR, sel: minute === n }; });
+  const ticks = Array.from({ length: 60 }, (_, i) => { const a = ((i * 6) - 90) * Math.PI / 180; const mj = i % 5 === 0; return { x1: CX + Math.cos(a) * (mj ? TO - 10 : TO - 4), y1: CX + Math.sin(a) * (mj ? TO - 10 : TO - 4), x2: CX + Math.cos(a) * TO, y2: CX + Math.sin(a) * TO, mj }; });
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+      <div ref={ref}
+        onMouseDown={(e) => { drag.current = true; ia(e.clientX, e.clientY); }}
+        onMouseMove={(e) => { if (drag.current) ia(e.clientX, e.clientY); }}
+        onMouseUp={() => { if (drag.current && mode === "hour") { drag.current = false; setMode("minute"); } else drag.current = false; }}
+        onTouchStart={(e) => { drag.current = true; ia(e.touches[0].clientX, e.touches[0].clientY); }}
+        onTouchMove={(e) => { if (drag.current) { e.preventDefault(); ia(e.touches[0].clientX, e.touches[0].clientY); } }}
+        onTouchEnd={() => { if (drag.current && mode === "hour") { drag.current = false; setMode("minute"); } else drag.current = false; }}
+        style={{ width: S, height: S, position: "relative", cursor: "pointer", touchAction: "none", userSelect: "none" }}>
+        <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`}>
+          <defs><radialGradient id="dB" cx="50%" cy="50%" r="50%"><stop offset="0%" stopColor="#222018" /><stop offset="100%" stopColor="#161412" /></radialGradient><linearGradient id="sG" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stopColor={C.warmGradStart} /><stop offset="100%" stopColor={C.warmGradEnd} /></linearGradient><filter id="g3"><feGaussianBlur stdDeviation="6" result="b" /><feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge></filter></defs>
+          <circle cx={CX} cy={CX} r={CX - 2} fill="url(#dB)" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
+          {ticks.map((t, i) => <line key={i} x1={t.x1} y1={t.y1} x2={t.x2} y2={t.y2} stroke={t.mj ? "rgba(255,255,255,0.25)" : "rgba(255,255,255,0.07)"} strokeWidth={t.mj ? 1.5 : 0.6} strokeLinecap="round" />)}
+          <circle cx={CX} cy={CX} r={50} fill="#0E0D0B" stroke="rgba(255,255,255,0.04)" strokeWidth="1" />
+          <line x1={CX} y1={CX} x2={hx} y2={hy} stroke={C.amber} strokeWidth="2" strokeLinecap="round" opacity="0.5" />
+          <circle cx={dx} cy={dy} r="20" fill={C.amber} opacity="0.15" filter="url(#g3)" />
+          <circle cx={dx} cy={dy} r="18" fill="url(#sG)" opacity="0.25" />
+          {nums.map((n) => <text key={n.n} x={n.x} y={n.y} textAnchor="middle" dominantBaseline="central" fill={n.sel ? "#0E0D0B" : "rgba(255,255,255,0.45)"} fontSize={n.sel ? "18" : "14"} fontWeight={n.sel ? "800" : "500"} fontFamily="'Outfit', sans-serif">{n.n}</text>)}
+          <circle cx={CX} cy={CX} r="4" fill={C.amber} />
+        </svg>
+        <div style={{ position: "absolute", top: "50%", left: "50%", transform: "translate(-50%, -50%)", textAlign: "center", pointerEvents: "none" }}>
+          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 1 }}>
+            <span onClick={(e) => { e.stopPropagation(); setMode("hour"); }} style={{ fontSize: 32, fontWeight: 900, fontFamily: "'Outfit', sans-serif", color: mode === "hour" ? "#fff" : "rgba(255,255,255,0.2)", cursor: "pointer", pointerEvents: "auto", letterSpacing: "-1px" }}>{h12}</span>
+            <span style={{ fontSize: 26, fontWeight: 300, color: "rgba(255,255,255,0.2)", fontFamily: "'Outfit', sans-serif" }}>:</span>
+            <span onClick={(e) => { e.stopPropagation(); setMode("minute"); }} style={{ fontSize: 32, fontWeight: 900, fontFamily: "'Outfit', sans-serif", color: mode === "minute" ? "#fff" : "rgba(255,255,255,0.2)", cursor: "pointer", pointerEvents: "auto", letterSpacing: "-1px" }}>{minute.toString().padStart(2, "0")}</span>
+          </div>
+        </div>
+      </div>
+      <div style={{ display: "flex", gap: 14, marginTop: 8 }}>
+        {["Hour", "Minute"].map((l) => <span key={l} onClick={() => setMode(l.toLowerCase())} style={{ fontSize: 11, letterSpacing: 2, textTransform: "uppercase", color: mode === l.toLowerCase() ? C.amber : C.textDim, cursor: "pointer", fontFamily: "'Outfit', sans-serif", fontWeight: 600 }}>{l}</span>)}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   CREATE SCREEN
+   ============================================================ */
+function CreateScreen({ onSave, onBack, editAlarm }) {
+  const [h24, sH] = useState(editAlarm ? editAlarm.hour : 7);
+  const [min, sM] = useState(editAlarm ? editAlarm.minute : 0);
+  const [pm, sP] = useState(editAlarm ? editAlarm.hour >= 12 : false);
+  const [rep, sR] = useState(editAlarm ? editAlarm.repeat_type : "daily");
+  const [days, sD] = useState([1, 2, 3, 4, 5]);
+  const [txt, sT] = useState(editAlarm ? editAlarm.text_content : "");
+  const [fadeIn, sF] = useState(false);
+  useEffect(() => { setTimeout(() => sF(true), 50); }, []);
+  const h12 = h24 % 12 || 12;
+  const setH = (v) => sH(pm ? (v === 12 ? 12 : v + 12) : (v === 12 ? 0 : v));
+  const tp = (p) => { sP(p); const h = h24 % 12 || 12; sH(p ? (h === 12 ? 12 : h + 12) : (h === 12 ? 0 : h)); };
+  const save = () => { if (!txt.trim()) return; onSave({ id: editAlarm?.id || uid(), hour: h24, minute: min, repeat_type: rep, text_content: txt.trim(), is_active: true }); };
+  const ft = fmtTime(h24, min);
+
+  return (
+    <div style={{ height: 812, display: "flex", flexDirection: "column", opacity: fadeIn ? 1 : 0, transform: fadeIn ? "translateY(0)" : "translateY(16px)", transition: "all 0.5s cubic-bezier(0.16,1,0.3,1)", background: C.bg, position: "relative" }}>
+      {/* Nav — back button + title only, no tick */}
+      <div style={{ display: "flex", alignItems: "center", padding: "16px 20px", gap: 14 }}>
+        <button onClick={onBack} style={{ width: 42, height: 42, borderRadius: 13, border: "1px solid rgba(255,255,255,0.08)", background: "rgba(255,255,255,0.04)", color: C.textSoft, fontSize: 20, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>‹</button>
+        <span style={{ fontSize: 17, fontWeight: 700, color: C.text, fontFamily: "'Outfit', sans-serif" }}>Add Alarm</span>
+      </div>
+
+      {/* Scrollable content */}
+      <div style={{ flex: 1, overflowY: "auto", padding: "0 20px 0", WebkitOverflowScrolling: "touch", scrollbarWidth: "none" }}>
+        {/* AM/PM */}
+        <div style={{ display: "flex", justifyContent: "center", marginBottom: 12 }}>
+          <div style={{ display: "flex", background: "rgba(255,255,255,0.04)", borderRadius: 10, padding: 3, border: "1px solid rgba(255,255,255,0.06)" }}>
+            {[false, true].map((p) => <button key={p ? "p" : "a"} onClick={() => tp(p)} style={{ padding: "8px 22px", borderRadius: 8, border: "none", fontSize: 13, fontWeight: 700, fontFamily: "'Outfit', sans-serif", cursor: "pointer", background: pm === p ? `linear-gradient(135deg, ${C.warmGradStart}, ${C.warmGradEnd})` : "transparent", color: pm === p ? "#fff" : C.textDim, letterSpacing: 1 }}>{p ? "PM" : "AM"}</button>)}
+          </div>
+        </div>
+
+        {/* Dial */}
+        <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+          <CircularDialPicker hour={h24} minute={min} onHourChange={setH} onMinuteChange={sM} />
+        </div>
+
+        {/* Time summary */}
+        <div style={{ background: "linear-gradient(135deg, rgba(196,149,106,0.15), rgba(232,98,42,0.10))", borderRadius: 16, padding: "14px 18px", marginBottom: 16, border: "1px solid rgba(245,166,35,0.15)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div>
+            <p style={{ fontSize: 11, color: C.textDim, fontFamily: "'Outfit', sans-serif", margin: "0 0 2px", letterSpacing: 1, textTransform: "uppercase" }}>Alarm set for</p>
+            <p style={{ fontSize: 22, color: C.amber, fontFamily: "'Outfit', sans-serif", margin: 0, fontWeight: 800 }}>{ft.h12}:{ft.min} {ft.ampm}</p>
+          </div>
+          <div style={{ width: 40, height: 40, borderRadius: 20, background: "rgba(245,166,35,0.12)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={C.amber} strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></svg>
+          </div>
+        </div>
+
+        {/* Day selector */}
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 4, marginBottom: 16 }}>
+          {DAY_S.map((d, i) => { const a = days.includes(i); return <button key={i} onClick={() => sD((p) => p.includes(i) ? p.filter((x) => x !== i) : [...p, i])} style={{ width: 42, height: 42, borderRadius: 12, border: "none", background: a ? `linear-gradient(135deg, ${C.warmGradStart}, ${C.warmGradEnd})` : "rgba(255,255,255,0.04)", color: a ? "#fff" : C.textDim, fontSize: 14, fontWeight: 700, fontFamily: "'Outfit', sans-serif", cursor: "pointer" }}>{d}</button>; })}
+        </div>
+
+        {/* Repeat */}
+        <div style={{ marginBottom: 16 }}>
+          <label style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 2, color: C.textDim, fontFamily: "'Outfit', sans-serif", display: "block", marginBottom: 8 }}>Repeat</label>
+          <div style={{ display: "flex", gap: 5, background: "rgba(255,255,255,0.03)", borderRadius: 12, padding: 3 }}>
+            {[{ k: "one-time", l: "Once" }, { k: "daily", l: "Daily" }, { k: "weekly", l: "Weekly" }].map((o) => <button key={o.k} onClick={() => sR(o.k)} style={{ flex: 1, padding: "11px 0", borderRadius: 10, border: "none", fontSize: 13, fontWeight: 600, fontFamily: "'Outfit', sans-serif", cursor: "pointer", background: rep === o.k ? `linear-gradient(135deg, ${C.warmGradStart}, ${C.warmGradEnd})` : "transparent", color: rep === o.k ? "#fff" : C.textDim }}>{o.l}</button>)}
+          </div>
+        </div>
+
+        {/* Wake-up Message — direct text field, always visible */}
+        <div style={{ marginBottom: 20 }}>
+          <label style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 2, color: C.textDim, fontFamily: "'Outfit', sans-serif", display: "block", marginBottom: 8 }}>Wake-up Message</label>
+          <div style={{ background: C.cardSolid, borderRadius: 16, border: `1px solid ${txt ? "rgba(245,166,35,0.15)" : "rgba(255,255,255,0.06)"}`, overflow: "hidden", transition: "border-color 0.3s ease" }}>
+            <textarea
+              value={txt}
+              onChange={(e) => sT(e.target.value)}
+              placeholder="What should we say when you wake up?&#10;&#10;e.g. Good morning! You have a meeting at 9 AM. Don't forget your gym bag!"
+              rows={4}
+              style={{ width: "100%", background: "transparent", border: "none", color: C.text, fontSize: 14, fontFamily: "'Outfit', sans-serif", padding: "16px 18px", resize: "none", outline: "none", lineHeight: 1.6, boxSizing: "border-box" }}
+            />
+            <div style={{ padding: "0 18px 12px", display: "flex", justifyContent: "flex-end" }}>
+              <span style={{ fontSize: 12, color: txt ? C.amber : C.textDim, fontFamily: "'Outfit', sans-serif", fontWeight: 600 }}>{txt.length}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Info cards */}
+        <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
+          {[{ l: "TTS Voice", v: "Default", c: C.textSoft }, { l: "Loop", v: "Until Dismissed", c: C.amber }].map((x) => (
+            <div key={x.l} style={{ flex: 1, background: C.cardSolid, borderRadius: 14, padding: "12px 14px", border: "1px solid rgba(255,255,255,0.05)" }}>
+              <p style={{ fontSize: 10, color: C.textDim, fontFamily: "'Outfit', sans-serif", margin: "0 0 2px" }}>{x.l}</p>
+              <p style={{ fontSize: 13, color: x.c, fontFamily: "'Outfit', sans-serif", margin: 0, fontWeight: 600 }}>{x.v}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Bottom CTA — Create Alarm button */}
+      <div style={{ padding: "12px 20px 60px", flexShrink: 0 }}>
+        <button
+          onClick={save}
+          disabled={!txt.trim()}
+          style={{
+            width: "100%",
+            padding: "18px 0",
+            borderRadius: 16,
+            border: "none",
+            fontSize: 17,
+            fontWeight: 800,
+            fontFamily: "'Outfit', sans-serif",
+            cursor: txt.trim() ? "pointer" : "not-allowed",
+            background: txt.trim() ? `linear-gradient(135deg, ${C.warmGradStart}, ${C.warmGradEnd})` : "rgba(255,255,255,0.06)",
+            color: txt.trim() ? "#fff" : "rgba(255,255,255,0.2)",
+            boxShadow: txt.trim() ? `0 8px 32px ${C.warmGlow}` : "none",
+            transition: "all 0.3s ease",
+            letterSpacing: 0.3,
+          }}
+          onMouseDown={(e) => txt.trim() && (e.currentTarget.style.transform = "scale(0.97)")}
+          onMouseUp={(e) => (e.currentTarget.style.transform = "scale(1)")}
+          onMouseLeave={(e) => (e.currentTarget.style.transform = "scale(1)")}
+        >
+          Create Alarm
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   RINGING SCREEN
+   ============================================================ */
+function RingingScreen({ alarm, onDismiss }) {
+  const [pulse, sP] = useState(false);
+  const [fadeIn, sF] = useState(false);
+  const [swY, sSY] = useState(0);
+  const [sw, sSW] = useState(false);
+  const tsR = useRef(0); const lR = useRef(null); const dR = useRef(false);
+  const speak = useCallback(() => { if (dR.current || !("speechSynthesis" in window)) return; window.speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(alarm.text_content); u.rate = 0.92; u.pitch = 1; u.volume = 1; u.onend = () => { if (!dR.current) lR.current = setTimeout(speak, 1200); }; window.speechSynthesis.speak(u); }, [alarm.text_content]);
+  useEffect(() => { setTimeout(() => sF(true), 50); const pi = setInterval(() => sP((p) => !p), 1500); const tt = setTimeout(speak, 800); return () => { clearInterval(pi); clearTimeout(tt); clearTimeout(lR.current); dR.current = true; window.speechSynthesis?.cancel(); }; }, [speak]);
+  const dismiss = () => { dR.current = true; window.speechSynthesis?.cancel(); clearTimeout(lR.current); onDismiss(); };
+  const t = fmtTime(alarm.hour, alarm.minute);
+  return (
+    <div onTouchStart={(e) => { tsR.current = e.touches[0].clientY; sSW(true); }} onTouchMove={(e) => { if (sw) { const d = e.touches[0].clientY - tsR.current; if (d < 0) sSY(d); } }} onTouchEnd={() => { sSW(false); if (swY < -120) dismiss(); else sSY(0); }}
+      style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 9999, background: "linear-gradient(170deg, #1A1410 0%, #0A0A0A 40%)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "40px 28px", opacity: fadeIn ? 1 : 0, transition: "opacity 0.8s ease", overflow: "hidden", borderRadius: 20 }}>
+      <div style={{ position: "absolute", top: "6%", left: "50%", transform: `translate(-50%, 0) scale(${pulse ? 1.15 : 0.9})`, width: 320, height: 320, borderRadius: "50%", background: "radial-gradient(circle, rgba(232,98,42,0.25), transparent)", transition: "transform 1.5s cubic-bezier(0.4,0,0.2,1)", filter: "blur(60px)", pointerEvents: "none" }} />
+      <div style={{ textAlign: "center", marginBottom: 24, zIndex: 2 }}>
+        <p style={{ fontSize: 12, color: C.amber, fontFamily: "'Outfit', sans-serif", letterSpacing: 4, textTransform: "uppercase", margin: "0 0 14px", fontWeight: 700 }}>AWAKE+</p>
+        <div style={{ fontSize: 68, fontWeight: 900, color: "#fff", fontFamily: "'Outfit', sans-serif", letterSpacing: "-3px", lineHeight: 1 }}>{t.h12}:{t.min}<span style={{ fontSize: 22, fontWeight: 600, color: C.textDim, marginLeft: 6 }}>{t.ampm}</span></div>
+      </div>
+      <div style={{ background: "rgba(255,255,255,0.05)", borderRadius: 22, padding: "28px 24px", maxWidth: 340, width: "100%", border: "1px solid rgba(255,255,255,0.08)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)", zIndex: 2, marginBottom: 44 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}><span style={{ width: 8, height: 8, borderRadius: 4, background: C.amber, animation: "blink 1s infinite" }} /><span style={{ fontSize: 11, letterSpacing: 2, textTransform: "uppercase", color: C.amber, fontFamily: "'Outfit', sans-serif", fontWeight: 700 }}>Speaking</span></div>
+        <p style={{ fontSize: 19, fontWeight: 500, color: "#fff", fontFamily: "'Outfit', sans-serif", lineHeight: 1.6, margin: 0 }}>{alarm.text_content}</p>
+      </div>
+      <div style={{ textAlign: "center", zIndex: 2 }}>
+        <button onClick={dismiss} style={{ background: `linear-gradient(135deg, ${C.warmGradStart}, ${C.warmGradEnd})`, color: "#fff", border: "none", borderRadius: 60, padding: "17px 56px", fontSize: 16, fontWeight: 800, fontFamily: "'Outfit', sans-serif", cursor: "pointer", boxShadow: `0 8px 36px ${C.warmGlow}` }}>Dismiss Alarm</button>
+        <p style={{ fontSize: 12, color: C.textDim, fontFamily: "'Outfit', sans-serif", marginTop: 14 }}>or swipe up to dismiss</p>
+      </div>
+      <style>{`@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }`}</style>
+    </div>
+  );
+}
+
+/* ============================================================
+   MAIN APP
+   ============================================================ */
+export default function AwakePlus() {
+  const [screen, setScreen] = useState("home");
+  const [alarms, setAlarms] = useState([
+    { id: "d1", hour: 7, minute: 0, repeat_type: "daily", text_content: "Good morning! Time to start your day. Standup at 9:30, design review at 2 PM.", is_active: true, excluded_dates: [] },
+    { id: "d2", hour: 6, minute: 30, repeat_type: "weekly", text_content: "Rise and shine! Gym day — squats, lunges, deadlifts.", is_active: true, excluded_dates: [] },
+    { id: "d3", hour: 12, minute: 30, repeat_type: "daily", text_content: "Lunch break! Stretch, hydrate, eat healthy.", is_active: true, excluded_dates: [] },
+    { id: "d4", hour: 18, minute: 0, repeat_type: "daily", text_content: "Golden hour! Take a walk, enjoy the sunset.", is_active: true, excluded_dates: [] },
+  ]);
+  const [ring, setRing] = useState(null);
+  const [edit, setEdit] = useState(null);
+  const [selectedDay, setSelectedDay] = useState(null); /* track which day triggered delete context */
+  const tRef = useRef({});
+  useEffect(() => { const ck = () => { const n = new Date(); alarms.forEach((a) => { if (a.is_active && a.hour === n.getHours() && a.minute === n.getMinutes() && n.getSeconds() === 0 && !tRef.current[a.id]) { tRef.current[a.id] = true; setRing(a); setScreen("ringing"); setTimeout(() => { delete tRef.current[a.id]; }, 61000); } }); }; const i = setInterval(ck, 1000); return () => clearInterval(i); }, [alarms]);
+
+  /* date-aware delete: one-time → remove entirely, daily/weekly → exclude selected date only */
+  const handleDelete = (id, dateStr) => {
+    setAlarms((prev) => {
+      const alarm = prev.find((a) => a.id === id);
+      if (!alarm) return prev;
+      if (alarm.repeat_type === "one-time") {
+        return prev.filter((a) => a.id !== id);
+      }
+      /* for repeating alarms, add the date to excluded_dates */
+      return prev.map((a) => {
+        if (a.id !== id) return a;
+        const excl = [...(a.excluded_dates || [])];
+        if (!excl.includes(dateStr)) excl.push(dateStr);
+        return { ...a, excluded_dates: excl };
+      });
+    });
+  };
+
+  /* dismiss from ringing: same date-aware logic using today's date */
+  const handleDismiss = () => {
+    if (ring) {
+      const todayStr = new Date().toDateString();
+      handleDelete(ring.id, todayStr);
+    }
+    setRing(null);
+    setScreen("home");
+  };
+
+  return (
+    <div style={{ background: C.bg, height: 812, maxWidth: 390, margin: "0 auto", position: "relative", overflow: "hidden", fontFamily: "'Outfit', sans-serif", borderRadius: 20 }}>
+      <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet" />
+      {screen === "home" && <HomeScreen alarms={alarms} onToggle={(id) => setAlarms((p) => p.map((a) => a.id === id ? { ...a, is_active: !a.is_active } : a))} onAdd={() => { setEdit(null); setScreen("create"); }} onTrigger={(a) => { setRing(a); setScreen("ringing"); }} onDelete={handleDelete} />}
+      {screen === "create" && <CreateScreen onSave={(a) => { setAlarms((p) => { const e = p.find((x) => x.id === a.id); return e ? p.map((x) => x.id === a.id ? a : x) : [...p, { ...a, excluded_dates: [] }]; }); setEdit(null); setScreen("home"); }} onBack={() => { setEdit(null); setScreen("home"); }} editAlarm={edit} />}
+      {screen === "ringing" && ring && <RingingScreen alarm={ring} onDismiss={handleDismiss} />}
+    </div>
+  );
+}
